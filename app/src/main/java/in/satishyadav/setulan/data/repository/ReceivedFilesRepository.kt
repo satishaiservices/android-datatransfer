@@ -45,32 +45,57 @@ class ReceivedFilesRepository(private val context: Context) {
                 val modifiedCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED)
 
                 while (cursor.moveToNext()) {
-                    val modifiedSeconds = cursor.getLong(modifiedCol)
-                    val modifiedMillis = modifiedSeconds * 1000L
-                    if (modifiedMillis <= clearedBeforeMs) continue
-
-                    val id = cursor.getLong(idCol)
-                    val name = cursor.getString(nameCol) ?: continue
-                    val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
-                    val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
-                    val relPath = cursor.getString(pathCol) ?: "$targetPrefix/"
-                    val category = FileAllowList.resolveCategory(mime, name)
-                        ?: AllowedFileCategory.TEXT
-
-                    results += ReceivedFile(
-                        id = id.toString(),
-                        uri = ContentUris.withAppendedId(collection, id),
-                        displayName = name,
-                        mimeType = mime,
-                        sizeBytes = size,
-                        category = category,
-                        relativePath = relPath,
-                        receivedAtMillis = modifiedMillis
-                    )
+                    readCursorRow(
+                        cursor = cursor,
+                        collection = collection,
+                        targetPrefix = targetPrefix,
+                        clearedBeforeMs = clearedBeforeMs,
+                        idCol = idCol,
+                        nameCol = nameCol,
+                        mimeCol = mimeCol,
+                        sizeCol = sizeCol,
+                        pathCol = pathCol,
+                        modifiedCol = modifiedCol
+                    )?.let(results::add)
                 }
             }
         }
         results
+    }
+
+    @Suppress("LongParameterList")
+    private fun readCursorRow(
+        cursor: android.database.Cursor,
+        collection: android.net.Uri,
+        targetPrefix: String,
+        clearedBeforeMs: Long,
+        idCol: Int,
+        nameCol: Int,
+        mimeCol: Int,
+        sizeCol: Int,
+        pathCol: Int,
+        modifiedCol: Int
+    ): ReceivedFile? {
+        val modifiedMillis = cursor.getLong(modifiedCol) * 1000L
+        val name = cursor.getString(nameCol) ?: return null
+        if (modifiedMillis <= clearedBeforeMs) return null
+
+        val id = cursor.getLong(idCol)
+        val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
+        val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
+        val relPath = cursor.getString(pathCol) ?: "$targetPrefix/"
+        val category = FileAllowList.resolveCategory(mime, name) ?: AllowedFileCategory.TEXT
+
+        return ReceivedFile(
+            id = id.toString(),
+            uri = ContentUris.withAppendedId(collection, id),
+            displayName = name,
+            mimeType = mime,
+            sizeBytes = size,
+            category = category,
+            relativePath = relPath,
+            receivedAtMillis = modifiedMillis
+        )
     }
 
     /**
