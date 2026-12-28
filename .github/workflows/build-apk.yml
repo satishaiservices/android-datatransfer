@@ -114,3 +114,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           path: app/build/outputs/apk/debug/*.apk
+
+      - name: Assemble R8-shrunk Release APK (unsigned)
+        run: ./gradlew assembleRelease --stacktrace --no-daemon
+
+      - name: Upload SetuLAN-Release-Unsigned-APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SetuLAN-Release-Unsigned-APK
+          if-no-files-found: error
+          retention-days: 30
+          path: app/build/outputs/apk/release/*.apk

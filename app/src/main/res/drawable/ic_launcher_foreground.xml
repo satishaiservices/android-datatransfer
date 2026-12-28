@@ -4,36 +4,79 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Stylized "bridge" (Setu) + LAN wave arcs in warm Latte gold -->
+
+    <!-- Upper LAN signal wave (outer arc) -->
     <path
-        android:pathData="M28,66 C36,42 72,42 80,66"
+        android:fillColor="#00000000"
+        android:pathData="M39,34.5 C44,28.5 64,28.5 69,34.5"
         android:strokeColor="#D4A373"
         android:strokeLineCap="round"
-        android:strokeWidth="6" />
+        android:strokeWidth="3.6" />
+
+    <!-- Upper LAN signal wave (inner arc) -->
     <path
-        android:pathData="M38,66 C43,52 65,52 70,66"
-        android:strokeColor="#EFE5DC"
+        android:fillColor="#00000000"
+        android:pathData="M45.5,40 C48.8,36.2 59.2,36.2 62.5,40"
+        android:strokeColor="#F6EFEA"
         android:strokeLineCap="round"
-        android:strokeWidth="4.5" />
-    <path
-        android:pathData="M24,66 L84,66"
-        android:strokeColor="#D4A373"
-        android:strokeLineCap="round"
-        android:strokeWidth="5" />
-    <!-- Left & Right LAN nodes -->
-    <path
-        android:fillColor="#EFE5DC"
-        android:pathData="M30,66m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
-    <path
-        android:fillColor="#EFE5DC"
-        android:pathData="M78,66m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
-    <!-- Top signal arc -->
-    <path
-        android:pathData="M42,36 C48,29 60,29 66,36"
-        android:strokeColor="#D4A373"
-        android:strokeLineCap="round"
-        android:strokeWidth="3.5" />
+        android:strokeWidth="3.2" />
+
+    <!-- Keystone beacon dot -->
     <path
         android:fillColor="#D4A373"
-        android:pathData="M54,42m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+        android:pathData="M54,44.2m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+
+    <!-- Main Setu (bridge) golden arch connecting left & right LAN nodes -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M30,61 C36.5,45 71.5,45 78,61"
+        android:strokeColor="#D4A373"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.4" />
+
+    <!-- Bridge deck line -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M29,61 L79,61"
+        android:strokeColor="#F6EFEA"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.2" />
+
+    <!-- Left peer node (outer ring + core) -->
+    <path
+        android:fillColor="#241814"
+        android:pathData="M31,61m-5.6,0a5.6,5.6 0,1 1,11.2 0a5.6,5.6 0,1 1,-11.2 0"
+        android:strokeColor="#F6EFEA"
+        android:strokeWidth="2.8" />
+    <path
+        android:fillColor="#D4A373"
+        android:pathData="M31,61m-2.1,0a2.1,2.1 0,1 1,4.2 0a2.1,2.1 0,1 1,-4.2 0" />
+
+    <!-- Right peer node (outer ring + core) -->
+    <path
+        android:fillColor="#241814"
+        android:pathData="M77,61m-5.6,0a5.6,5.6 0,1 1,11.2 0a5.6,5.6 0,1 1,-11.2 0"
+        android:strokeColor="#D4A373"
+        android:strokeWidth="2.8" />
+    <path
+        android:fillColor="#F6EFEA"
+        android:pathData="M77,61m-2.1,0a2.1,2.1 0,1 1,4.2 0a2.1,2.1 0,1 1,-4.2 0" />
+
+    <!-- Bidirectional transfer arrow: Right -> (Upload) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M43,70.5 L65,70.5 M59.5,66.2 L65,70.5 L59.5,74.8"
+        android:strokeColor="#D4A373"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.2" />
+
+    <!-- Bidirectional transfer arrow: <- Left (Download) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M65,79.5 L43,79.5 M48.5,75.2 L43,79.5 L48.5,83.8"
+        android:strokeColor="#F6EFEA"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.2" />
 </vector>
