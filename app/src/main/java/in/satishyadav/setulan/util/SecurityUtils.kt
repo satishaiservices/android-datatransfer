@@ -116,7 +116,8 @@ object SecurityUtils {
             absoluteUnixOrDrivePattern.containsMatchIn(raw.trimStart()) ||
             absoluteUnixOrDrivePattern.containsMatchIn(decoded.trimStart()) ||
             loweredDecoded.contains("..") ||
-            loweredRaw.contains("..")
+            loweredRaw.contains("..") ||
+            decoded.split('/').any { it.trim() == "." }
     }
 
     /**
