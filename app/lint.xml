@@ -20,6 +20,11 @@
     <issue id="BadHostnameVerifier" severity="error" />
     <issue id="SetJavaScriptEnabled" severity="error" />
 
+    <!-- Ktor optional debug detector references java.lang.management (not used on Android, guarded at runtime) -->
+    <issue id="InvalidPackage" severity="error">
+        <ignore regexp=".*ktor-utils-jvm.*" />
+    </issue>
+
     <!-- Avoid blocking on dependency patch-version advisories during offline builds -->
     <issue id="GradleDependency" severity="informational" />
     <issue id="NewerVersionAvailable" severity="informational" />
