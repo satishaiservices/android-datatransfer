@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -120,7 +121,7 @@ object SafStreamHelper {
         val rootName = SecurityUtils.sanitizeZipEntryName(rootFolder.name ?: "SetuLAN_Folder")
         val buffer = ByteArray(STREAM_BUFFER_SIZE)
         val zipOut = ZipOutputStream(output)
-        zipOut.setLevel(ZipOutputStream.DEFAULT_COMPRESSION)
+        zipOut.setLevel(Deflater.DEFAULT_COMPRESSION)
 
         try {
             writeDirectoryToZip(
