@@ -115,13 +115,55 @@ jobs:
           retention-days: 30
           path: app/build/outputs/apk/debug/*.apk
 
-      - name: Assemble R8-shrunk Release APK (unsigned)
+      - name: Decode release keystore from GitHub Secrets (if configured)
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/setulan-release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets detected — building signed APK."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release signing secrets not configured yet; building unsigned release APK."
+          fi
+
+      - name: Assemble R8-shrunk Release APK
+        env:
+          KEYSTORE_PATH: ${{ steps.keystore.outputs.signed == 'true' && format('{0}/setulan-release.jks', runner.temp) || '' }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleRelease --stacktrace --no-daemon
 
-      - name: Upload SetuLAN-Release-Unsigned-APK artifact
+      - name: Verify signed release APK signature
+        if: steps.keystore.outputs.signed == 'true'
+        run: |
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --verbose app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload SetuLAN-Release-APK (signed)
+        if: steps.keystore.outputs.signed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SetuLAN-Release-APK
+          if-no-files-found: error
+          retention-days: 30
+          path: app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload SetuLAN-Release-Unsigned-APK
+        if: steps.keystore.outputs.signed != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: SetuLAN-Release-Unsigned-APK
           if-no-files-found: error
           retention-days: 30
           path: app/build/outputs/apk/release/*.apk
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/setulan-release.jks"
