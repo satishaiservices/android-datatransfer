@@ -1,0 +1,116 @@
+name: SetuLAN QA, Security & APK Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qa-and-security-gate:
+    name: QA & Security Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK (API 36)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+
+      - name: Set up Gradle 8.13 with cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Ensure Gradle wrapper is available and executable
+        run: |
+          if [ ! -f ./gradlew ]; then
+            echo "Generating Gradle wrapper using Gradle 8.13..."
+            gradle wrapper --gradle-version 8.13 --no-daemon
+          fi
+          chmod +x ./gradlew
+
+      - name: Run Android Lint (lintDebug)
+        run: ./gradlew lintDebug --stacktrace --no-daemon
+
+      - name: Run Detekt static analysis
+        run: ./gradlew detekt --stacktrace --no-daemon
+
+      - name: Run JUnit unit tests (testDebugUnitTest)
+        run: ./gradlew testDebugUnitTest --stacktrace --no-daemon
+
+      - name: Upload QA reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-and-security-reports
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            app/build/reports/lint-results-debug.*
+            app/build/reports/detekt/**
+            app/build/reports/tests/testDebugUnitTest/**
+            app/build/test-results/testDebugUnitTest/**
+
+  build-apk:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+    needs: qa-and-security-gate
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK (API 36)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+
+      - name: Set up Gradle 8.13 with cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Ensure Gradle wrapper is available and executable
+        run: |
+          if [ ! -f ./gradlew ]; then
+            echo "Generating Gradle wrapper using Gradle 8.13..."
+            gradle wrapper --gradle-version 8.13 --no-daemon
+          fi
+          chmod +x ./gradlew
+
+      - name: Assemble Debug APK
+        run: ./gradlew assembleDebug --stacktrace --no-daemon
+
+      - name: Upload SetuLAN-APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SetuLAN-APK
+          if-no-files-found: error
+          retention-days: 30
+          path: app/build/outputs/apk/debug/*.apk

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stylized "bridge" (Setu) + LAN wave arcs in warm Latte gold -->
+    <path
+        android:pathData="M28,66 C36,42 72,42 80,66"
+        android:strokeColor="#D4A373"
+        android:strokeLineCap="round"
+        android:strokeWidth="6" />
+    <path
+        android:pathData="M38,66 C43,52 65,52 70,66"
+        android:strokeColor="#EFE5DC"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.5" />
+    <path
+        android:pathData="M24,66 L84,66"
+        android:strokeColor="#D4A373"
+        android:strokeLineCap="round"
+        android:strokeWidth="5" />
+    <!-- Left & Right LAN nodes -->
+    <path
+        android:fillColor="#EFE5DC"
+        android:pathData="M30,66m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+    <path
+        android:fillColor="#EFE5DC"
+        android:pathData="M78,66m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+    <!-- Top signal arc -->
+    <path
+        android:pathData="M42,36 C48,29 60,29 66,36"
+        android:strokeColor="#D4A373"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.5" />
+    <path
+        android:fillColor="#D4A373"
+        android:pathData="M54,42m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+</vector>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SetuLAN</string>
+    <string name="tab_download">Download</string>
+    <string name="tab_upload">Upload</string>
+    <string name="action_stop_session">Stop Session</string>
+    <string name="action_about">About SetuLAN</string>
+    <string name="action_theme_toggle">Toggle Day/Night</string>
+    <string name="action_theme_settings">Theme Settings</string>
+</resources>
