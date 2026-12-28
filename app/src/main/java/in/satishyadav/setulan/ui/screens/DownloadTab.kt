@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
@@ -32,6 +34,8 @@ import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -42,6 +46,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,10 +77,15 @@ fun DownloadTab(
     onDisconnectPeer: () -> Unit,
     onDownloadFromPeer: (RemoteSharedFile) -> Unit,
     onRefreshReceived: () -> Unit,
+    onClearHistoryListOnly: () -> Unit,
+    onDeleteReceivedFile: (ReceivedFile) -> Unit,
+    onDeleteAllReceivedFiles: () -> Unit,
     onOpenReceivedFile: (ReceivedFile) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val extras = SetuLanThemeExtras.colors
+    var showClearDialog by remember { mutableStateOf(false) }
+    var filePendingDelete by remember { mutableStateOf<ReceivedFile?>(null) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -248,17 +261,34 @@ fun DownloadTab(
                         color = extras.mutedText
                     )
                 }
-                TextButton(
-                    onClick = onRefreshReceived,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Refresh", style = MaterialTheme.typography.labelLarge)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (receivedFiles.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showClearDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            colors = ButtonDefaults.textButtonColors(contentColor = extras.danger)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Clear", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                    TextButton(
+                        onClick = onRefreshReceived,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Refresh", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         }
@@ -300,12 +330,39 @@ fun DownloadTab(
             items(receivedFiles, key = { it.id }) { file ->
                 ReceivedFileRow(
                     file = file,
-                    onClick = { onOpenReceivedFile(file) }
+                    onClick = { onOpenReceivedFile(file) },
+                    onDeleteClick = { filePendingDelete = file }
                 )
             }
         }
 
         item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+
+    if (showClearDialog) {
+        ClearHistoryDialog(
+            fileCount = receivedFiles.size,
+            onDismiss = { showClearDialog = false },
+            onHideListOnly = {
+                showClearDialog = false
+                onClearHistoryListOnly()
+            },
+            onDeleteAllFiles = {
+                showClearDialog = false
+                onDeleteAllReceivedFiles()
+            }
+        )
+    }
+
+    filePendingDelete?.let { target ->
+        DeleteSingleFileDialog(
+            file = target,
+            onDismiss = { filePendingDelete = null },
+            onConfirmDelete = {
+                filePendingDelete = null
+                onDeleteReceivedFile(target)
+            }
+        )
     }
 }
 
@@ -491,7 +548,8 @@ private fun ActiveIncomingTransferCard(
 @Composable
 private fun ReceivedFileRow(
     file: ReceivedFile,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onDeleteClick: () -> Unit
 ) {
     val extras = SetuLanThemeExtras.colors
     Surface(
@@ -505,9 +563,9 @@ private fun ReceivedFileRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -549,11 +607,118 @@ private fun ReceivedFileRow(
                     text = formatFileSize(file.sizeBytes),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onDeleteClick,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Delete ${file.displayName}",
+                    tint = extras.mutedText,
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }
     }
+}
+
+@Composable
+private fun ClearHistoryDialog(
+    fileCount: Int,
+    onDismiss: () -> Unit,
+    onHideListOnly: () -> Unit,
+    onDeleteAllFiles: () -> Unit
+) {
+    val extras = SetuLanThemeExtras.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.DeleteSweep,
+                contentDescription = null,
+                tint = extras.danger
+            )
+        },
+        title = { Text("Clear Received History", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Choose how to clear the $fileCount file(s) currently shown from Downloads/SetuLAN/:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = extras.mutedText
+                )
+                FilledTonalButton(
+                    onClick = onHideListOnly,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Hide List Only (Keep Files Safe)")
+                }
+                FilledTonalButton(
+                    onClick = onDeleteAllFiles,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = extras.dangerContainer,
+                        contentColor = extras.danger
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Delete All $fileCount File(s) from Phone")
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun DeleteSingleFileDialog(
+    file: ReceivedFile,
+    onDismiss: () -> Unit,
+    onConfirmDelete: () -> Unit
+) {
+    val extras = SetuLanThemeExtras.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = null,
+                tint = extras.danger
+            )
+        },
+        title = { Text("Delete File?", fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                text = "Permanently delete \"${file.displayName}\" (${formatFileSize(file.sizeBytes)}) " +
+                    "from Downloads/SetuLAN/?",
+                style = MaterialTheme.typography.bodySmall,
+                color = extras.mutedText
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirmDelete,
+                colors = ButtonDefaults.textButtonColors(contentColor = extras.danger)
+            ) {
+                Text("Delete")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 internal fun categoryIcon(category: AllowedFileCategory): ImageVector = when (category) {

@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.edit
 import `in`.satishyadav.setulan.data.model.AllowedFileCategory
 import `in`.satishyadav.setulan.data.model.ReceivedFile
 import `in`.satishyadav.setulan.util.FileAllowList
@@ -12,7 +13,10 @@ import kotlinx.coroutines.withContext
 
 class ReceivedFilesRepository(private val context: Context) {
 
+    private val historyPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
     suspend fun loadReceivedFiles(): List<ReceivedFile> = withContext(Dispatchers.IO) {
+        val clearedBeforeMs = historyPrefs.getLong(KEY_CLEARED_BEFORE_MS, 0L)
         val resolver = context.contentResolver
         val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val targetPrefix = "${Environment.DIRECTORY_DOWNLOADS}/SetuLAN"
@@ -41,13 +45,15 @@ class ReceivedFilesRepository(private val context: Context) {
                 val modifiedCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED)
 
                 while (cursor.moveToNext()) {
+                    val modifiedSeconds = cursor.getLong(modifiedCol)
+                    val modifiedMillis = modifiedSeconds * 1000L
+                    if (modifiedMillis <= clearedBeforeMs) continue
+
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: continue
                     val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
                     val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
                     val relPath = cursor.getString(pathCol) ?: "$targetPrefix/"
-                    val modifiedSeconds = cursor.getLong(modifiedCol)
-
                     val category = FileAllowList.resolveCategory(mime, name)
                         ?: AllowedFileCategory.TEXT
 
@@ -59,11 +65,49 @@ class ReceivedFilesRepository(private val context: Context) {
                         sizeBytes = size,
                         category = category,
                         relativePath = relPath,
-                        receivedAtMillis = modifiedSeconds * 1000L
+                        receivedAtMillis = modifiedMillis
                     )
                 }
             }
         }
         results
+    }
+
+    /**
+     * Hides currently visible entries from the Received Files list WITHOUT deleting files on disk.
+     * Any new files arriving after this timestamp remain visible.
+     */
+    fun clearHistoryListOnly() {
+        historyPrefs.edit {
+            putLong(KEY_CLEARED_BEFORE_MS, System.currentTimeMillis())
+        }
+    }
+
+    /**
+     * Deletes a single file from Downloads/SetuLAN/ via MediaStore.
+     */
+    suspend fun deleteFile(file: ReceivedFile): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            context.contentResolver.delete(file.uri, null, null) > 0
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Deletes all provided files from Downloads/SetuLAN/ via MediaStore and returns deleted count.
+     */
+    suspend fun deleteFiles(files: List<ReceivedFile>): Int = withContext(Dispatchers.IO) {
+        var deleted = 0
+        for (file in files) {
+            val ok = runCatching {
+                context.contentResolver.delete(file.uri, null, null) > 0
+            }.getOrDefault(false)
+            if (ok) deleted++
+        }
+        deleted
+    }
+
+    private companion object {
+        const val PREFS_NAME = "setulan_history_prefs"
+        const val KEY_CLEARED_BEFORE_MS = "cleared_before_ms"
     }
 }

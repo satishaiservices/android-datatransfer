@@ -9,6 +9,7 @@ import `in`.satishyadav.setulan.SetuLanApplication
 import `in`.satishyadav.setulan.data.model.DayNightMode
 import `in`.satishyadav.setulan.data.model.MainTab
 import `in`.satishyadav.setulan.data.model.NearbyDevice
+import `in`.satishyadav.setulan.data.model.ReceivedFile
 import `in`.satishyadav.setulan.data.model.RemoteSharedFile
 import `in`.satishyadav.setulan.data.model.SessionUiState
 import `in`.satishyadav.setulan.data.model.ThemePalette
@@ -122,6 +123,18 @@ class SetuLanViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshReceivedFiles() {
         sessionController.refreshReceivedFiles()
+    }
+
+    fun clearReceivedHistoryListOnly() {
+        sessionController.clearReceivedHistoryListOnly()
+    }
+
+    fun deleteReceivedFile(file: ReceivedFile) {
+        sessionController.deleteReceivedFile(file)
+    }
+
+    fun deleteAllReceivedFiles() {
+        sessionController.deleteAllReceivedFiles()
     }
 
     fun consumeUiMessage() {

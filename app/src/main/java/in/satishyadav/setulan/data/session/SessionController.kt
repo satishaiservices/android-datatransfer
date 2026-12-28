@@ -5,6 +5,7 @@ import `in`.satishyadav.setulan.data.model.ActiveTransfer
 import `in`.satishyadav.setulan.data.model.NearbyDevice
 import `in`.satishyadav.setulan.data.model.PairedPeerSession
 import `in`.satishyadav.setulan.data.model.PairingDialogState
+import `in`.satishyadav.setulan.data.model.ReceivedFile
 import `in`.satishyadav.setulan.data.model.RemoteSharedFile
 import `in`.satishyadav.setulan.data.model.SessionUiState
 import `in`.satishyadav.setulan.data.model.SharedItem
@@ -322,6 +323,45 @@ class SessionController(context: Context) {
         scope.launch {
             val files = receivedFilesRepository.loadReceivedFiles()
             _state.update { it.copy(receivedFiles = files) }
+        }
+    }
+
+    fun clearReceivedHistoryListOnly() {
+        receivedFilesRepository.clearHistoryListOnly()
+        _state.update {
+            it.copy(
+                receivedFiles = emptyList(),
+                statusMessage = "History cleared (files kept safely in Downloads/SetuLAN/)"
+            )
+        }
+    }
+
+    fun deleteReceivedFile(file: ReceivedFile) {
+        scope.launch {
+            val deleted = receivedFilesRepository.deleteFile(file)
+            val msg = if (deleted) {
+                "Deleted \"${file.displayName}\" from Downloads/SetuLAN/"
+            } else {
+                "Could not delete \"${file.displayName}\". Delete it from the Files app."
+            }
+            _state.update { it.copy(statusMessage = msg) }
+            refreshReceivedFiles()
+        }
+    }
+
+    fun deleteAllReceivedFiles() {
+        val snapshot = _state.value.receivedFiles
+        if (snapshot.isEmpty()) return
+        scope.launch {
+            val deletedCount = receivedFilesRepository.deleteFiles(snapshot)
+            receivedFilesRepository.clearHistoryListOnly()
+            val msg = if (deletedCount == snapshot.size) {
+                "Deleted $deletedCount file(s) from Downloads/SetuLAN/"
+            } else {
+                "Deleted $deletedCount of ${snapshot.size} file(s). Some files may require Files app."
+            }
+            _state.update { it.copy(statusMessage = msg) }
+            refreshReceivedFiles()
         }
     }
 

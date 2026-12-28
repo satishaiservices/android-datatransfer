@@ -78,6 +78,9 @@ class MainActivity : ComponentActivity() {
                     onRemoveSharedItem = viewModel::removeSharedItem,
                     onCancelTransfer = viewModel::cancelTransfer,
                     onRefreshReceived = viewModel::refreshReceivedFiles,
+                    onClearHistoryListOnly = viewModel::clearReceivedHistoryListOnly,
+                    onDeleteReceivedFile = viewModel::deleteReceivedFile,
+                    onDeleteAllReceivedFiles = viewModel::deleteAllReceivedFiles,
                     onConsumeMessage = viewModel::consumeUiMessage
                 )
             }

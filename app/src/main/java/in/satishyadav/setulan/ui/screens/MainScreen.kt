@@ -91,6 +91,9 @@ fun MainScreen(
     onRemoveSharedItem: (String) -> Unit,
     onCancelTransfer: (String) -> Unit,
     onRefreshReceived: () -> Unit,
+    onClearHistoryListOnly: () -> Unit,
+    onDeleteReceivedFile: (ReceivedFile) -> Unit,
+    onDeleteAllReceivedFiles: () -> Unit,
     onConsumeMessage: () -> Unit
 ) {
     val context = LocalContext.current
@@ -268,6 +271,9 @@ fun MainScreen(
                         onDisconnectPeer = onDisconnectPeer,
                         onDownloadFromPeer = onDownloadFromPeer,
                         onRefreshReceived = onRefreshReceived,
+                        onClearHistoryListOnly = onClearHistoryListOnly,
+                        onDeleteReceivedFile = onDeleteReceivedFile,
+                        onDeleteAllReceivedFiles = onDeleteAllReceivedFiles,
                         onOpenReceivedFile = { file -> openReceivedFile(context, file) }
                     )
 
