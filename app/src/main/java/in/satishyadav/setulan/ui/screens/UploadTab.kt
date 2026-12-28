@@ -196,7 +196,8 @@ fun UploadTab(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Tap + Add Files or + Add Folder, or use Android's Share Sheet from Gallery, Files, or any app to queue allowed items here.",
+                            text = "Tap + Add Files or + Add Folder, or use Android's Share Sheet " +
+                                "from Gallery, Files, or any app to queue allowed items here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = extras.mutedText
                         )

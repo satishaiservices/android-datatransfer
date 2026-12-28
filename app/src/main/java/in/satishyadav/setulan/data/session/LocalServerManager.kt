@@ -3,6 +3,7 @@ package `in`.satishyadav.setulan.data.session
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import androidx.documentfile.provider.DocumentFile
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -35,10 +36,12 @@ import `in`.satishyadav.setulan.util.PairAttemptStatus
 import `in`.satishyadav.setulan.util.PairRateLimiter
 import `in`.satishyadav.setulan.util.SafStreamHelper
 import `in`.satishyadav.setulan.util.SecurityUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.OutputStream
 import java.util.UUID
 
 interface ServerCallbacks {
@@ -59,6 +62,19 @@ interface ServerCallbacks {
     fun onReceivedFilesChanged()
 }
 
+private data class DownloadTarget(
+    val uri: Uri,
+    val name: String,
+    val mimeType: String,
+    val totalSize: Long
+)
+
+private data class UploadStats(
+    var uploadedCount: Int = 0,
+    var rejectedCount: Int = 0,
+    var declaredTotalBytes: Long = 0L
+)
+
 /**
  * Embedded Ktor Server CIO implementing:
  * - OWASP-aligned security headers & brute-force PIN pairing guard (5 fails -> 30s lock)
@@ -69,7 +85,7 @@ interface ServerCallbacks {
  * - Self-contained Two-Tab Web Portal matching the active SetuLAN theme
  */
 class LocalServerManager(
-    private val context: Context,
+    context: Context,
     private val callbacks: ServerCallbacks
 ) {
     private val appContext = context.applicationContext
@@ -81,541 +97,19 @@ class LocalServerManager(
             stopInternal()
             rateLimiter.resetAll()
 
-            val securityHeadersPlugin = createApplicationPlugin(name = "SetuLanSecurityHeaders") {
-                onCall { call ->
-                    call.response.header("X-Frame-Options", "DENY")
-                    call.response.header("X-Content-Type-Options", "nosniff")
-                    call.response.header("Referrer-Policy", "no-referrer")
-                    call.response.header(
-                        "Content-Security-Policy",
-                        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
-                    )
-                }
-            }
-
             val instance = embeddedServer(CIO, port = port, host = "0.0.0.0") {
-                // OWASP security headers on EVERY HTTP response
-                install(securityHeadersPlugin)
-
+                install(buildSecurityHeadersPlugin())
                 routing {
-                    // Self-contained Two-Tab Web Portal (zero external dependencies)
-                    get("/") {
-                        call.response.header(HttpHeaders.CacheControl, "no-store")
-                        call.respondText(
-                            text = WebPortalHtml.render(
-                                palette = callbacks.getThemePalette(),
-                                isDark = callbacks.isDarkTheme()
-                            ),
-                            contentType = ContentType.Text.Html.withParameter("charset", "utf-8")
-                        )
-                    }
-
-                    get("/api/health") {
-                        call.response.header(HttpHeaders.CacheControl, "no-store")
-                        call.respondText(
-                            text = """{"app":"SetuLAN","status":"active","version":"1.0.0"}""",
-                            contentType = ContentType.Application.Json
-                        )
-                    }
-
-                    // PIN pairing with 5-attempt / 30-second brute-force lockout
-                    post("/api/pair") {
-                        call.response.header(HttpHeaders.CacheControl, "no-store")
-                        val clientKey = call.request.origin.remoteAddress.ifBlank { "unknown" }
-
-                        when (val status = rateLimiter.checkAllowed(clientKey)) {
-                            is PairAttemptStatus.Locked -> {
-                                call.response.header("Retry-After", status.retryAfterSeconds.toString())
-                                call.respondText(
-                                    text = """{"error":"locked","message":"Too many failed attempts. Try again in ${status.retryAfterSeconds}s.","retryAfterSeconds":${status.retryAfterSeconds}}""",
-                                    contentType = ContentType.Application.Json,
-                                    status = HttpStatusCode.TooManyRequests
-                                )
-                                return@post
-                            }
-
-                            PairAttemptStatus.Allowed -> Unit
-                        }
-
-                        val body = runCatching { call.receiveText() }.getOrDefault("")
-                        val providedPin = Regex(""""pin"\s*:\s*"(\d{4})"""").find(body)?.groupValues?.get(1)
-                            ?: call.request.headers["X-SetuLAN-PIN"]
-                            ?: ""
-
-                        val expectedPin = callbacks.getPin()
-                        if (expectedPin.isBlank() || !SecurityUtils.constantTimeEquals(expectedPin, providedPin)) {
-                            val outcome = rateLimiter.recordFailure(clientKey)
-                            if (outcome.isNowLocked) {
-                                call.response.header("Retry-After", outcome.retryAfterSeconds.toString())
-                                call.respondText(
-                                    text = """{"error":"locked","message":"Too many failed attempts. Pairing locked for ${outcome.retryAfterSeconds}s.","retryAfterSeconds":${outcome.retryAfterSeconds}}""",
-                                    contentType = ContentType.Application.Json,
-                                    status = HttpStatusCode.TooManyRequests
-                                )
-                            } else {
-                                call.respondText(
-                                    text = """{"error":"invalid_pin","message":"Invalid 4-digit PIN.","attemptsRemaining":${outcome.attemptsRemaining}}""",
-                                    contentType = ContentType.Application.Json,
-                                    status = HttpStatusCode.Unauthorized
-                                )
-                            }
-                            return@post
-                        }
-
-                        rateLimiter.recordSuccess(clientKey)
-                        val token = SecurityUtils.generateSessionToken()
-                        callbacks.registerToken(token)
-                        callbacks.touchActivity()
-
-                        val deviceName = SecurityUtils.escapeJson(Build.MODEL.ifBlank { "Android" })
-                        val remaining = callbacks.getRemainingAutoOffSeconds()
-                        call.respondText(
-                            text = """{"token":"$token","expiresInSeconds":$remaining,"device":"$deviceName"}""",
-                            contentType = ContentType.Application.Json
-                        )
-                    }
-
-                    post("/api/logout") {
-                        call.response.header(HttpHeaders.CacheControl, "no-store")
-                        val token = extractToken(call)
-                        callbacks.revokeToken(token)
-                        call.respondText(
-                            text = """{"status":"logged_out"}""",
-                            contentType = ContentType.Application.Json
-                        )
-                    }
-
-                    post("/api/heartbeat") {
-                        call.response.header(HttpHeaders.CacheControl, "no-store")
-                        if (!requireAuth(call)) return@post
-                        callbacks.touchActivity()
-                        val remaining = callbacks.getRemainingAutoOffSeconds()
-                        call.respondText(
-                            text = """{"status":"alive","remainingSeconds":$remaining}""",
-                            contentType = ContentType.Application.Json
-                        )
-                    }
-
-                    // List explicitly allow-listed UUID items (ZERO raw URIs or filesystem paths)
-                    get("/api/files") {
-                        call.response.header(HttpHeaders.CacheControl, "no-store")
-                        if (!requireAuth(call)) return@get
-                        callbacks.touchActivity()
-
-                        val itemsJson = callbacks.getSharedItemsMap().values.joinToString(",") { item ->
-                            val safeName = SecurityUtils.escapeJson(item.displayName)
-                            val safeCategory = SecurityUtils.escapeJson(item.category.label)
-                            """{"id":"${item.id}","name":"$safeName","size":${item.sizeBytes},"category":"$safeCategory","isDirectory":${item.isDirectory}}"""
-                        }
-                        call.respondText(
-                            text = """{"files":[$itemsJson]}""",
-                            contentType = ContentType.Application.Json
-                        )
-                    }
-
-                    // Browse inside an explicitly shared SAF folder (strictly locked to that root)
-                    get("/api/browse/{folderId}") {
-                        call.response.header(HttpHeaders.CacheControl, "no-store")
-                        if (!requireAuth(call)) return@get
-                        callbacks.touchActivity()
-
-                        val folderId = call.parameters["folderId"] ?: ""
-                        val sharedItem = callbacks.getSharedItemsMap()[folderId]
-                        if (sharedItem == null || !sharedItem.isDirectory) {
-                            call.respondText(
-                                text = """{"error":"not_found","message":"Shared folder not found."}""",
-                                contentType = ContentType.Application.Json,
-                                status = HttpStatusCode.NotFound
-                            )
-                            return@get
-                        }
-
-                        val safeSegments = SecurityUtils.sanitizeRelativeSubPath(call.request.queryParameters["sub"])
-                        if (safeSegments == null) {
-                            call.respondText(
-                                text = """{"error":"invalid_path","message":"Invalid subfolder path."}""",
-                                contentType = ContentType.Application.Json,
-                                status = HttpStatusCode.BadRequest
-                            )
-                            return@get
-                        }
-
-                        val targetDir = withContext(Dispatchers.IO) {
-                            SafStreamHelper.resolveSafeDocument(appContext, sharedItem.uri, safeSegments)
-                        }
-                        if (targetDir == null || !targetDir.isDirectory) {
-                            call.respondText(
-                                text = """{"error":"not_found","message":"Subfolder not found."}""",
-                                contentType = ContentType.Application.Json,
-                                status = HttpStatusCode.NotFound
-                            )
-                            return@get
-                        }
-
-                        val children = withContext(Dispatchers.IO) {
-                            runCatching { targetDir.listFiles() }.getOrDefault(emptyArray())
-                                .sortedWith(compareByDescending<androidx.documentfile.provider.DocumentFile> { it.isDirectory }
-                                    .thenBy { (it.name ?: "").lowercase() })
-                        }
-
-                        val normalizedSub = safeSegments.joinToString("/")
-                        val itemsJson = children.mapNotNull { child ->
-                            val rawName = child.name ?: return@mapNotNull null
-                            val category = FileAllowList.resolveCategory(
-                                mimeType = child.type,
-                                fileName = rawName,
-                                isDirectory = child.isDirectory
-                            ) ?: return@mapNotNull null
-                            val childSub = if (normalizedSub.isEmpty()) rawName else "$normalizedSub/$rawName"
-                            val safeName = SecurityUtils.escapeJson(rawName)
-                            val safeSub = SecurityUtils.escapeJson(childSub)
-                            val safeCat = SecurityUtils.escapeJson(category.label)
-                            val size = if (child.isFile) child.length().coerceAtLeast(0L) else 0L
-                            val pseudoId = SecurityUtils.escapeJson(rawName)
-                            """{"id":"$pseudoId","name":"$safeName","size":$size,"category":"$safeCat","isDirectory":${child.isDirectory},"subPath":"$safeSub"}"""
-                        }.joinToString(",")
-
-                        val folderNameJson = SecurityUtils.escapeJson(sharedItem.displayName)
-                        val subJson = SecurityUtils.escapeJson(normalizedSub)
-                        call.respondText(
-                            text = """{"folderId":"${sharedItem.id}","folderName":"$folderNameJson","subPath":"$subJson","items":[$itemsJson]}""",
-                            contentType = ContentType.Application.Json
-                        )
-                    }
-
-                    // Stream single file or nested file inside a shared folder (64 KB buffer + HTTP Range)
-                    get("/api/download/{id}") {
-                        if (!requireAuth(call)) return@get
-                        callbacks.touchActivity()
-
-                        val id = call.parameters["id"] ?: ""
-                        val sharedItem = callbacks.getSharedItemsMap()[id]
-                        if (sharedItem == null) {
-                            call.respondText(
-                                text = """{"error":"not_found","message":"Shared file not found."}""",
-                                contentType = ContentType.Application.Json,
-                                status = HttpStatusCode.NotFound
-                            )
-                            return@get
-                        }
-
-                        val targetUri: Uri
-                        val targetName: String
-                        val targetMime: String
-                        val totalSize: Long
-
-                        if (sharedItem.isDirectory) {
-                            val safeSegments = SecurityUtils.sanitizeRelativeSubPath(call.request.queryParameters["sub"])
-                            if (safeSegments.isNullOrEmpty()) {
-                                call.respondText(
-                                    text = """{"error":"bad_request","message":"Use download-folder endpoint for folders."}""",
-                                    contentType = ContentType.Application.Json,
-                                    status = HttpStatusCode.BadRequest
-                                )
-                                return@get
-                            }
-                            val doc = withContext(Dispatchers.IO) {
-                                SafStreamHelper.resolveSafeDocument(appContext, sharedItem.uri, safeSegments)
-                            }
-                            if (doc == null || !doc.isFile) {
-                                call.respondText(
-                                    text = """{"error":"not_found","message":"File not found inside shared folder."}""",
-                                    contentType = ContentType.Application.Json,
-                                    status = HttpStatusCode.NotFound
-                                )
-                                return@get
-                            }
-                            targetUri = doc.uri
-                            targetName = doc.name ?: safeSegments.last()
-                            targetMime = doc.type ?: "application/octet-stream"
-                            totalSize = doc.length().coerceAtLeast(0L)
-                        } else {
-                            targetUri = sharedItem.uri
-                            targetName = sharedItem.displayName
-                            targetMime = sharedItem.mimeType
-                            totalSize = sharedItem.sizeBytes
-                        }
-
-                        val rangeHeader = call.request.headers[HttpHeaders.Range]
-                        val parsedRange = SafStreamHelper.parseByteRange(rangeHeader, totalSize)
-                        if (parsedRange != null && parsedRange.start < 0L) {
-                            call.response.header(HttpHeaders.ContentRange, "bytes */$totalSize")
-                            call.respondText(
-                                text = """{"error":"range_not_satisfiable"}""",
-                                contentType = ContentType.Application.Json,
-                                status = HttpStatusCode.RequestedRangeNotSatisfiable
-                            )
-                            return@get
-                        }
-
-                        val start = parsedRange?.start ?: 0L
-                        val lengthToSend = parsedRange?.contentLength ?: totalSize
-                        val responseStatus = if (parsedRange != null) HttpStatusCode.PartialContent else HttpStatusCode.OK
-
-                        call.response.header(HttpHeaders.AcceptRanges, "bytes")
-                        call.response.header(
-                            HttpHeaders.ContentDisposition,
-                            SecurityUtils.contentDispositionAttachment(targetName)
-                        )
-                        if (totalSize > 0L) {
-                            call.response.header(HttpHeaders.ContentLength, lengthToSend.toString())
-                        }
-                        if (parsedRange != null) {
-                            call.response.header(
-                                HttpHeaders.ContentRange,
-                                "bytes ${parsedRange.start}-${parsedRange.endInclusive}/$totalSize"
-                            )
-                        }
-
-                        val contentType = runCatching { ContentType.parse(targetMime) }
-                            .getOrDefault(ContentType.Application.OctetStream)
-
-                        callbacks.onOutgoingTransferDelta(+1)
-                        try {
-                            call.respondOutputStream(contentType = contentType, status = responseStatus) {
-                                withContext(Dispatchers.IO) {
-                                    val input = appContext.contentResolver.openInputStream(targetUri)
-                                        ?: error("Unable to open shared file stream.")
-                                    input.use { stream ->
-                                        SafStreamHelper.streamInputRange(
-                                            input = stream,
-                                            output = this@respondOutputStream,
-                                            startOffset = start,
-                                            lengthToCopy = if (totalSize > 0L) lengthToSend else Long.MAX_VALUE,
-                                            onChunk = { callbacks.touchActivity() }
-                                        )
-                                    }
-                                }
-                            }
-                        } finally {
-                            callbacks.onOutgoingTransferDelta(-1)
-                        }
-                    }
-
-                    // Stream whole shared folder (or safe subfolder) ON-THE-FLY via ZipOutputStream (no temp zip!)
-                    get("/api/download-folder/{folderId}") {
-                        if (!requireAuth(call)) return@get
-                        callbacks.touchActivity()
-
-                        val folderId = call.parameters["folderId"] ?: ""
-                        val sharedItem = callbacks.getSharedItemsMap()[folderId]
-                        if (sharedItem == null || !sharedItem.isDirectory) {
-                            call.respondText(
-                                text = """{"error":"not_found","message":"Shared folder not found."}""",
-                                contentType = ContentType.Application.Json,
-                                status = HttpStatusCode.NotFound
-                            )
-                            return@get
-                        }
-
-                        val safeSegments = SecurityUtils.sanitizeRelativeSubPath(call.request.queryParameters["sub"])
-                        if (safeSegments == null) {
-                            call.respondText(
-                                text = """{"error":"invalid_path","message":"Invalid subfolder path."}""",
-                                contentType = ContentType.Application.Json,
-                                status = HttpStatusCode.BadRequest
-                            )
-                            return@get
-                        }
-
-                        val targetFolder = withContext(Dispatchers.IO) {
-                            SafStreamHelper.resolveSafeDocument(appContext, sharedItem.uri, safeSegments)
-                        }
-                        if (targetFolder == null || !targetFolder.isDirectory) {
-                            call.respondText(
-                                text = """{"error":"not_found","message":"Folder not found."}""",
-                                contentType = ContentType.Application.Json,
-                                status = HttpStatusCode.NotFound
-                            )
-                            return@get
-                        }
-
-                        val zipName = SecurityUtils.sanitizeFileName(
-                            (targetFolder.name ?: sharedItem.displayName) + ".zip",
-                            fallback = "SetuLAN_Folder.zip"
-                        )
-                        call.response.header(
-                            HttpHeaders.ContentDisposition,
-                            SecurityUtils.contentDispositionAttachment(zipName)
-                        )
-
-                        callbacks.onOutgoingTransferDelta(+1)
-                        try {
-                            call.respondOutputStream(
-                                contentType = ContentType.Application.Zip,
-                                status = HttpStatusCode.OK
-                            ) {
-                                withContext(Dispatchers.IO) {
-                                    SafStreamHelper.streamFolderAsZip(
-                                        context = appContext,
-                                        rootFolder = targetFolder,
-                                        output = this@respondOutputStream,
-                                        onChunk = { callbacks.touchActivity() }
-                                    )
-                                }
-                            }
-                        } finally {
-                            callbacks.onOutgoingTransferDelta(-1)
-                        }
-                    }
-
-                    // Stream multipart uploads straight into MediaStore.Downloads/SetuLAN/ (zero RAM buffering)
-                    post("/api/upload") {
-                        call.response.header(HttpHeaders.CacheControl, "no-store")
-                        if (!requireAuth(call)) return@post
-                        callbacks.touchActivity()
-
-                        val multipart = call.receiveMultipart(formFieldLimit = MAX_UPLOAD_BYTES)
-                        var uploadedCount = 0
-                        var rejectedCount = 0
-                        var declaredTotalBytes = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L
-                        val senderLabel = call.request.origin.remoteAddress.ifBlank { "LAN Peer" }
-
-                        multipart.forEachPart { part ->
-                            try {
-                                when (part) {
-                                    is PartData.FormItem -> {
-                                        if (part.name == "totalSize") {
-                                            part.value.toLongOrNull()?.takeIf { it > 0L }?.let {
-                                                declaredTotalBytes = it
-                                            }
-                                        }
-                                    }
-
-                                    is PartData.FileItem -> {
-                                        val sanitizedName = SecurityUtils.sanitizeFileName(
-                                            part.originalFileName,
-                                            fallback = "upload_${System.currentTimeMillis()}"
-                                        )
-                                        val contentTypeHeader = part.contentType?.toString()
-                                        val allowedCategory = FileAllowList.resolveCategory(
-                                            mimeType = contentTypeHeader,
-                                            fileName = sanitizedName,
-                                            isDirectory = false
-                                        )
-
-                                        if (allowedCategory == null || allowedCategory == AllowedFileCategory.FOLDER) {
-                                            rejectedCount++
-                                            return@forEachPart
-                                        }
-
-                                        val mime = contentTypeHeader ?: defaultMimeFor(allowedCategory)
-                                        val transferId = UUID.randomUUID().toString()
-                                        val pendingUri = withContext(Dispatchers.IO) {
-                                            SafStreamHelper.createPendingDownloadEntry(appContext, sanitizedName, mime)
-                                        } ?: return@forEachPart
-
-                                        var bytesWritten = 0L
-                                        var succeeded = false
-                                        val startTimeMs = System.currentTimeMillis()
-                                        var lastUiUpdateMs = 0L
-
-                                        callbacks.onIncomingTransferStarted(
-                                            ActiveTransfer(
-                                                id = transferId,
-                                                fileName = sanitizedName,
-                                                bytesTransferred = 0L,
-                                                totalBytes = declaredTotalBytes,
-                                                speedMbPerSec = 0.0,
-                                                senderName = senderLabel,
-                                                isIncoming = true
-                                            )
-                                        )
-
-                                        try {
-                                            withContext(Dispatchers.IO) {
-                                                val channel: ByteReadChannel = part.provider()
-                                                val out = appContext.contentResolver.openOutputStream(pendingUri)
-                                                    ?: error("Unable to open Downloads/SetuLAN/ output stream.")
-                                                out.use { outputStream ->
-                                                    val buffer = ByteArray(SafStreamHelper.STREAM_BUFFER_SIZE)
-                                                    while (!channel.isClosedForRead) {
-                                                        currentCoroutineContext().ensureActive()
-                                                        if (callbacks.isTransferCancelled(transferId)) {
-                                                            error("Transfer cancelled by user.")
-                                                        }
-                                                        val read = channel.readAvailable(buffer, 0, buffer.size)
-                                                        if (read == -1) break
-                                                        if (read > 0) {
-                                                            outputStream.write(buffer, 0, read)
-                                                            bytesWritten += read
-                                                            callbacks.touchActivity()
-
-                                                            val now = System.currentTimeMillis()
-                                                            if (now - lastUiUpdateMs >= 150L) {
-                                                                lastUiUpdateMs = now
-                                                                val elapsedSec = ((now - startTimeMs).coerceAtLeast(100L)) / 1000.0
-                                                                val speedMb = (bytesWritten / (1024.0 * 1024.0)) / elapsedSec
-                                                                callbacks.onIncomingTransferUpdated(
-                                                                    ActiveTransfer(
-                                                                        id = transferId,
-                                                                        fileName = sanitizedName,
-                                                                        bytesTransferred = bytesWritten,
-                                                                        totalBytes = maxOf(declaredTotalBytes, bytesWritten),
-                                                                        speedMbPerSec = speedMb,
-                                                                        senderName = senderLabel,
-                                                                        isIncoming = true
-                                                                    )
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                    outputStream.flush()
-                                                }
-                                            }
-                                            withContext(Dispatchers.IO) {
-                                                SafStreamHelper.finalizePendingDownloadEntry(appContext, pendingUri)
-                                            }
-                                            succeeded = true
-                                            uploadedCount++
-                                            callbacks.onReceivedFilesChanged()
-                                        } finally {
-                                            if (!succeeded) {
-                                                withContext(Dispatchers.IO) {
-                                                    SafStreamHelper.deletePendingDownloadEntry(appContext, pendingUri)
-                                                }
-                                            }
-                                            callbacks.onIncomingTransferFinished(transferId)
-                                        }
-                                    }
-
-                                    else -> Unit
-                                }
-                            } finally {
-                                part.dispose()
-                            }
-                        }
-
-                        when {
-                            uploadedCount > 0 -> {
-                                val note = if (rejectedCount > 0) {
-                                    "Uploaded $uploadedCount file(s); skipped $rejectedCount disallowed file(s)."
-                                } else {
-                                    "Uploaded $uploadedCount file(s) to Downloads/SetuLAN/."
-                                }
-                                call.respondText(
-                                    text = """{"uploaded":$uploadedCount,"rejected":$rejectedCount,"message":"${SecurityUtils.escapeJson(note)}"}""",
-                                    contentType = ContentType.Application.Json
-                                )
-                            }
-
-                            rejectedCount > 0 -> {
-                                call.respondText(
-                                    text = """{"error":"unsupported_type","message":"Only Photos, Videos, PDF, APK, ZIP, and .txt files are allowed."}""",
-                                    contentType = ContentType.Application.Json,
-                                    status = HttpStatusCode.UnsupportedMediaType
-                                )
-                            }
-
-                            else -> {
-                                call.respondText(
-                                    text = """{"error":"no_files","message":"No valid files received."}""",
-                                    contentType = ContentType.Application.Json,
-                                    status = HttpStatusCode.BadRequest
-                                )
-                            }
-                        }
-                    }
+                    get("/") { handlePortal(call) }
+                    get("/api/health") { handleHealth(call) }
+                    post("/api/pair") { handlePair(call) }
+                    post("/api/logout") { handleLogout(call) }
+                    post("/api/heartbeat") { handleHeartbeat(call) }
+                    get("/api/files") { handleListFiles(call) }
+                    get("/api/browse/{folderId}") { handleBrowse(call) }
+                    get("/api/download/{id}") { handleDownload(call) }
+                    get("/api/download-folder/{folderId}") { handleDownloadFolder(call) }
+                    post("/api/upload") { handleUpload(call) }
                 }
             }
 
@@ -640,14 +134,507 @@ class LocalServerManager(
         server = null
     }
 
-    private suspend fun requireAuth(call: ApplicationCall): Boolean {
-        val token = extractToken(call)
-        if (!callbacks.validateToken(token)) {
-            call.respondText(
-                text = """{"error":"unauthorized","message":"Session expired or invalid token. Please enter the 4-digit PIN again."}""",
-                contentType = ContentType.Application.Json,
-                status = HttpStatusCode.Unauthorized
+    private fun buildSecurityHeadersPlugin() = createApplicationPlugin(name = "SetuLanSecurityHeaders") {
+        onCall { call ->
+            call.response.header("X-Frame-Options", "DENY")
+            call.response.header("X-Content-Type-Options", "nosniff")
+            call.response.header("Referrer-Policy", "no-referrer")
+            call.response.header("Content-Security-Policy", STRICT_CSP)
+        }
+    }
+
+    private suspend fun handlePortal(call: ApplicationCall) {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.respondText(
+            text = WebPortalHtml.render(
+                palette = callbacks.getThemePalette(),
+                isDark = callbacks.isDarkTheme()
+            ),
+            contentType = ContentType.Text.Html.withParameter("charset", "utf-8")
+        )
+    }
+
+    private suspend fun handleHealth(call: ApplicationCall) {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        respondJson(call, """{"app":"SetuLAN","status":"active","version":"1.0.0"}""")
+    }
+
+    private suspend fun handlePair(call: ApplicationCall) {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        val clientKey = call.request.origin.remoteAddress.ifBlank { "unknown" }
+
+        val lockStatus = rateLimiter.checkAllowed(clientKey)
+        if (lockStatus is PairAttemptStatus.Locked) {
+            respondLocked(call, lockStatus.retryAfterSeconds, "Try again in ${lockStatus.retryAfterSeconds}s.")
+            return
+        }
+
+        val body = runCatching { call.receiveText() }.getOrDefault("")
+        val providedPin = PIN_REGEX.find(body)?.groupValues?.get(1)
+            ?: call.request.headers["X-SetuLAN-PIN"]
+            ?: ""
+
+        val expectedPin = callbacks.getPin()
+        if (expectedPin.isBlank() || !SecurityUtils.constantTimeEquals(expectedPin, providedPin)) {
+            handlePairFailure(call, clientKey)
+            return
+        }
+
+        rateLimiter.recordSuccess(clientKey)
+        val token = SecurityUtils.generateSessionToken()
+        callbacks.registerToken(token)
+        callbacks.touchActivity()
+
+        val deviceName = SecurityUtils.escapeJson(Build.MODEL.ifBlank { "Android" })
+        val remaining = callbacks.getRemainingAutoOffSeconds()
+        respondJson(call, """{"token":"$token","expiresInSeconds":$remaining,"device":"$deviceName"}""")
+    }
+
+    private suspend fun handlePairFailure(call: ApplicationCall, clientKey: String) {
+        val outcome = rateLimiter.recordFailure(clientKey)
+        if (outcome.isNowLocked) {
+            respondLocked(
+                call,
+                outcome.retryAfterSeconds,
+                "Pairing locked for ${outcome.retryAfterSeconds}s."
             )
+        } else {
+            val left = outcome.attemptsRemaining
+            respondJson(
+                call,
+                """{"error":"invalid_pin","message":"Invalid 4-digit PIN.","attemptsRemaining":$left}""",
+                HttpStatusCode.Unauthorized
+            )
+        }
+    }
+
+    private suspend fun respondLocked(call: ApplicationCall, retryAfterSec: Int, detail: String) {
+        call.response.header("Retry-After", retryAfterSec.toString())
+        val msg = SecurityUtils.escapeJson("Too many failed attempts. $detail")
+        respondJson(
+            call,
+            """{"error":"locked","message":"$msg","retryAfterSeconds":$retryAfterSec}""",
+            HttpStatusCode.TooManyRequests
+        )
+    }
+
+    private suspend fun handleLogout(call: ApplicationCall) {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        callbacks.revokeToken(extractToken(call))
+        respondJson(call, """{"status":"logged_out"}""")
+    }
+
+    private suspend fun handleHeartbeat(call: ApplicationCall) {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        if (!requireAuth(call)) return
+        callbacks.touchActivity()
+        val remaining = callbacks.getRemainingAutoOffSeconds()
+        respondJson(call, """{"status":"alive","remainingSeconds":$remaining}""")
+    }
+
+    private suspend fun handleListFiles(call: ApplicationCall) {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        if (!requireAuth(call)) return
+        callbacks.touchActivity()
+
+        val itemsJson = callbacks.getSharedItemsMap().values.joinToString(",") { item ->
+            val safeName = SecurityUtils.escapeJson(item.displayName)
+            val safeCategory = SecurityUtils.escapeJson(item.category.label)
+            val size = item.sizeBytes
+            val isDir = item.isDirectory
+            """{"id":"${item.id}","name":"$safeName","size":$size,"category":"$safeCategory","isDirectory":$isDir}"""
+        }
+        respondJson(call, """{"files":[$itemsJson]}""")
+    }
+
+    private suspend fun handleBrowse(call: ApplicationCall) {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        if (!requireAuth(call)) return
+        callbacks.touchActivity()
+
+        val folderId = call.parameters["folderId"].orEmpty()
+        val sharedItem = callbacks.getSharedItemsMap()[folderId]?.takeIf { it.isDirectory }
+        if (sharedItem == null) {
+            respondJson(call, """{"error":"not_found","message":"Shared folder not found."}""", HttpStatusCode.NotFound)
+            return
+        }
+
+        val safeSegments = SecurityUtils.sanitizeRelativeSubPath(call.request.queryParameters["sub"])
+        if (safeSegments == null) {
+            respondJson(
+                call,
+                """{"error":"invalid_path","message":"Invalid subfolder path."}""",
+                HttpStatusCode.BadRequest
+            )
+            return
+        }
+
+        val targetDir = withContext(Dispatchers.IO) {
+            SafStreamHelper.resolveSafeDocument(appContext, sharedItem.uri, safeSegments)
+        }
+        if (targetDir == null || !targetDir.isDirectory) {
+            respondJson(call, """{"error":"not_found","message":"Subfolder not found."}""", HttpStatusCode.NotFound)
+            return
+        }
+
+        val normalizedSub = safeSegments.joinToString("/")
+        val itemsJson = listBrowseItemsJson(targetDir, normalizedSub)
+        val folderNameJson = SecurityUtils.escapeJson(sharedItem.displayName)
+        val subJson = SecurityUtils.escapeJson(normalizedSub)
+        respondJson(
+            call,
+            """{"folderId":"${sharedItem.id}","folderName":"$folderNameJson","subPath":"$subJson","items":[$itemsJson]}"""
+        )
+    }
+
+    private suspend fun listBrowseItemsJson(targetDir: DocumentFile, normalizedSub: String): String {
+        val children = withContext(Dispatchers.IO) {
+            runCatching { targetDir.listFiles() }.getOrDefault(emptyArray())
+                .sortedWith(compareByDescending<DocumentFile> { it.isDirectory }
+                    .thenBy { (it.name ?: "").lowercase() })
+        }
+
+        return children.mapNotNull { child ->
+            val rawName = child.name ?: return@mapNotNull null
+            val category = FileAllowList.resolveCategory(
+                mimeType = child.type,
+                fileName = rawName,
+                isDirectory = child.isDirectory
+            ) ?: return@mapNotNull null
+            val childSub = if (normalizedSub.isEmpty()) rawName else "$normalizedSub/$rawName"
+            val safeName = SecurityUtils.escapeJson(rawName)
+            val safeSub = SecurityUtils.escapeJson(childSub)
+            val safeCat = SecurityUtils.escapeJson(category.label)
+            val size = if (child.isFile) child.length().coerceAtLeast(0L) else 0L
+            val isDir = child.isDirectory
+            """{"id":"$safeName","name":"$safeName","size":$size,"category":"$safeCat","isDirectory":$isDir,"subPath":"$safeSub"}"""
+        }.joinToString(",")
+    }
+
+    private suspend fun handleDownload(call: ApplicationCall) {
+        if (!requireAuth(call)) return
+        callbacks.touchActivity()
+
+        val id = call.parameters["id"].orEmpty()
+        val sharedItem = callbacks.getSharedItemsMap()[id]
+        if (sharedItem == null) {
+            respondJson(call, """{"error":"not_found","message":"Shared file not found."}""", HttpStatusCode.NotFound)
+            return
+        }
+
+        val target = resolveDownloadTarget(call, sharedItem) ?: return
+        val totalSize = target.totalSize
+        val parsedRange = SafStreamHelper.parseByteRange(call.request.headers[HttpHeaders.Range], totalSize)
+        if (parsedRange != null && parsedRange.start < 0L) {
+            call.response.header(HttpHeaders.ContentRange, "bytes */$totalSize")
+            respondJson(call, """{"error":"range_not_satisfiable"}""", HttpStatusCode.RequestedRangeNotSatisfiable)
+            return
+        }
+
+        val start = parsedRange?.start ?: 0L
+        val lengthToSend = parsedRange?.contentLength ?: totalSize
+        val status = if (parsedRange != null) HttpStatusCode.PartialContent else HttpStatusCode.OK
+
+        call.response.header(HttpHeaders.AcceptRanges, "bytes")
+        call.response.header(
+            HttpHeaders.ContentDisposition,
+            SecurityUtils.contentDispositionAttachment(target.name)
+        )
+        if (totalSize > 0L) call.response.header(HttpHeaders.ContentLength, lengthToSend.toString())
+        if (parsedRange != null) {
+            call.response.header(HttpHeaders.ContentRange, "bytes ${parsedRange.start}-${parsedRange.endInclusive}/$totalSize")
+        }
+
+        val contentType = runCatching { ContentType.parse(target.mimeType) }
+            .getOrDefault(ContentType.Application.OctetStream)
+
+        callbacks.onOutgoingTransferDelta(+1)
+        try {
+            call.respondOutputStream(contentType = contentType, status = status) {
+                withContext(Dispatchers.IO) {
+                    val input = appContext.contentResolver.openInputStream(target.uri)
+                        ?: error("Unable to open shared file stream.")
+                    input.use { stream ->
+                        SafStreamHelper.streamInputRange(
+                            input = stream,
+                            output = this@respondOutputStream,
+                            startOffset = start,
+                            lengthToCopy = if (totalSize > 0L) lengthToSend else Long.MAX_VALUE,
+                            onChunk = { callbacks.touchActivity() }
+                        )
+                    }
+                }
+            }
+        } finally {
+            callbacks.onOutgoingTransferDelta(-1)
+        }
+    }
+
+    private suspend fun resolveDownloadTarget(call: ApplicationCall, sharedItem: SharedItem): DownloadTarget? {
+        if (!sharedItem.isDirectory) {
+            return DownloadTarget(sharedItem.uri, sharedItem.displayName, sharedItem.mimeType, sharedItem.sizeBytes)
+        }
+
+        val safeSegments = SecurityUtils.sanitizeRelativeSubPath(call.request.queryParameters["sub"])
+        if (safeSegments.isNullOrEmpty()) {
+            respondJson(
+                call,
+                """{"error":"bad_request","message":"Use download-folder endpoint for folders."}""",
+                HttpStatusCode.BadRequest
+            )
+            return null
+        }
+
+        val doc = withContext(Dispatchers.IO) {
+            SafStreamHelper.resolveSafeDocument(appContext, sharedItem.uri, safeSegments)
+        }
+        if (doc == null || !doc.isFile) {
+            respondJson(
+                call,
+                """{"error":"not_found","message":"File not found inside shared folder."}""",
+                HttpStatusCode.NotFound
+            )
+            return null
+        }
+
+        return DownloadTarget(
+            uri = doc.uri,
+            name = doc.name ?: safeSegments.last(),
+            mimeType = doc.type ?: "application/octet-stream",
+            totalSize = doc.length().coerceAtLeast(0L)
+        )
+    }
+
+    private suspend fun handleDownloadFolder(call: ApplicationCall) {
+        if (!requireAuth(call)) return
+        callbacks.touchActivity()
+
+        val folderId = call.parameters["folderId"].orEmpty()
+        val sharedItem = callbacks.getSharedItemsMap()[folderId]?.takeIf { it.isDirectory }
+        if (sharedItem == null) {
+            respondJson(call, """{"error":"not_found","message":"Shared folder not found."}""", HttpStatusCode.NotFound)
+            return
+        }
+
+        val safeSegments = SecurityUtils.sanitizeRelativeSubPath(call.request.queryParameters["sub"])
+        if (safeSegments == null) {
+            respondJson(
+                call,
+                """{"error":"invalid_path","message":"Invalid subfolder path."}""",
+                HttpStatusCode.BadRequest
+            )
+            return
+        }
+
+        val targetFolder = withContext(Dispatchers.IO) {
+            SafStreamHelper.resolveSafeDocument(appContext, sharedItem.uri, safeSegments)
+        }
+        if (targetFolder == null || !targetFolder.isDirectory) {
+            respondJson(call, """{"error":"not_found","message":"Folder not found."}""", HttpStatusCode.NotFound)
+            return
+        }
+
+        val zipName = SecurityUtils.sanitizeFileName(
+            (targetFolder.name ?: sharedItem.displayName) + ".zip",
+            fallback = "SetuLAN_Folder.zip"
+        )
+        call.response.header(HttpHeaders.ContentDisposition, SecurityUtils.contentDispositionAttachment(zipName))
+
+        callbacks.onOutgoingTransferDelta(+1)
+        try {
+            call.respondOutputStream(contentType = ContentType.Application.Zip, status = HttpStatusCode.OK) {
+                withContext(Dispatchers.IO) {
+                    SafStreamHelper.streamFolderAsZip(
+                        context = appContext,
+                        rootFolder = targetFolder,
+                        output = this@respondOutputStream,
+                        onChunk = { callbacks.touchActivity() }
+                    )
+                }
+            }
+        } finally {
+            callbacks.onOutgoingTransferDelta(-1)
+        }
+    }
+
+    private suspend fun handleUpload(call: ApplicationCall) {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        if (!requireAuth(call)) return
+        callbacks.touchActivity()
+
+        val stats = UploadStats(
+            declaredTotalBytes = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L
+        )
+        val senderLabel = call.request.origin.remoteAddress.ifBlank { "LAN Peer" }
+        val multipart = call.receiveMultipart(formFieldLimit = MAX_UPLOAD_BYTES)
+
+        multipart.forEachPart { part ->
+            try {
+                when (part) {
+                    is PartData.FormItem -> {
+                        if (part.name == "totalSize") {
+                            part.value.toLongOrNull()?.takeIf { it > 0L }?.let { stats.declaredTotalBytes = it }
+                        }
+                    }
+
+                    is PartData.FileItem -> processUploadedFilePart(part, stats, senderLabel)
+                    else -> Unit
+                }
+            } finally {
+                part.dispose()
+            }
+        }
+
+        respondUploadSummary(call, stats)
+    }
+
+    private suspend fun processUploadedFilePart(
+        part: PartData.FileItem,
+        stats: UploadStats,
+        senderLabel: String
+    ) {
+        val sanitizedName = SecurityUtils.sanitizeFileName(
+            part.originalFileName,
+            fallback = "upload_${System.currentTimeMillis()}"
+        )
+        val contentTypeHeader = part.contentType?.toString()
+        val allowedCategory = FileAllowList.resolveCategory(contentTypeHeader, sanitizedName, isDirectory = false)
+        if (allowedCategory == null || allowedCategory == AllowedFileCategory.FOLDER) {
+            stats.rejectedCount++
+            return
+        }
+
+        val mime = contentTypeHeader ?: defaultMimeFor(allowedCategory)
+        val transferId = UUID.randomUUID().toString()
+        val pendingUri = withContext(Dispatchers.IO) {
+            SafStreamHelper.createPendingDownloadEntry(appContext, sanitizedName, mime)
+        } ?: return
+
+        val succeeded = streamPartToMediaStore(part, pendingUri, transferId, sanitizedName, senderLabel, stats)
+        if (succeeded) {
+            withContext(Dispatchers.IO) { SafStreamHelper.finalizePendingDownloadEntry(appContext, pendingUri) }
+            stats.uploadedCount++
+            callbacks.onReceivedFilesChanged()
+        } else {
+            withContext(Dispatchers.IO) { SafStreamHelper.deletePendingDownloadEntry(appContext, pendingUri) }
+        }
+        callbacks.onIncomingTransferFinished(transferId)
+    }
+
+    private suspend fun streamPartToMediaStore(
+        part: PartData.FileItem,
+        pendingUri: Uri,
+        transferId: String,
+        sanitizedName: String,
+        senderLabel: String,
+        stats: UploadStats
+    ): Boolean {
+        callbacks.onIncomingTransferStarted(
+            ActiveTransfer(transferId, sanitizedName, 0L, stats.declaredTotalBytes, 0.0, senderLabel, true)
+        )
+
+        return try {
+            withContext(Dispatchers.IO) {
+                val out = appContext.contentResolver.openOutputStream(pendingUri)
+                    ?: error("Unable to open Downloads/SetuLAN/ output stream.")
+                out.use { outputStream ->
+                    copyChannelToStream(
+                        channel = part.provider(),
+                        outputStream = outputStream,
+                        transferId = transferId,
+                        sanitizedName = sanitizedName,
+                        senderLabel = senderLabel,
+                        declaredTotalBytes = stats.declaredTotalBytes
+                    )
+                }
+            }
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun copyChannelToStream(
+        channel: ByteReadChannel,
+        outputStream: OutputStream,
+        transferId: String,
+        sanitizedName: String,
+        senderLabel: String,
+        declaredTotalBytes: Long
+    ) {
+        val startTimeMs = System.currentTimeMillis()
+        var lastUiUpdateMs = 0L
+        var bytesWritten = 0L
+        val buffer = ByteArray(SafStreamHelper.STREAM_BUFFER_SIZE)
+
+        while (!channel.isClosedForRead) {
+            currentCoroutineContext().ensureActive()
+            if (callbacks.isTransferCancelled(transferId)) error("Transfer cancelled by user.")
+            val read = channel.readAvailable(buffer, 0, buffer.size)
+            if (read == -1) break
+            if (read > 0) {
+                outputStream.write(buffer, 0, read)
+                bytesWritten += read
+                callbacks.touchActivity()
+
+                val now = System.currentTimeMillis()
+                if (now - lastUiUpdateMs >= UI_THROTTLE_MS) {
+                    lastUiUpdateMs = now
+                    val elapsedSec = ((now - startTimeMs).coerceAtLeast(100L)) / 1000.0
+                    val speedMb = (bytesWritten / BYTES_PER_MB) / elapsedSec
+                    val total = maxOf(declaredTotalBytes, bytesWritten)
+                    callbacks.onIncomingTransferUpdated(
+                        ActiveTransfer(transferId, sanitizedName, bytesWritten, total, speedMb, senderLabel, true)
+                    )
+                }
+            }
+        }
+        outputStream.flush()
+    }
+
+    private suspend fun respondUploadSummary(call: ApplicationCall, stats: UploadStats) {
+        when {
+            stats.uploadedCount > 0 -> {
+                val note = if (stats.rejectedCount > 0) {
+                    "Uploaded ${stats.uploadedCount} file(s); skipped ${stats.rejectedCount} disallowed file(s)."
+                } else {
+                    "Uploaded ${stats.uploadedCount} file(s) to Downloads/SetuLAN/."
+                }
+                val escaped = SecurityUtils.escapeJson(note)
+                val up = stats.uploadedCount
+                val rej = stats.rejectedCount
+                respondJson(call, """{"uploaded":$up,"rejected":$rej,"message":"$escaped"}""")
+            }
+
+            stats.rejectedCount > 0 -> {
+                val msg = "Only Photos, Videos, PDF, APK, ZIP, and .txt files are allowed."
+                respondJson(
+                    call,
+                    """{"error":"unsupported_type","message":"$msg"}""",
+                    HttpStatusCode.UnsupportedMediaType
+                )
+            }
+
+            else -> {
+                respondJson(call, """{"error":"no_files","message":"No valid files received."}""", HttpStatusCode.BadRequest)
+            }
+        }
+    }
+
+    private suspend fun respondJson(
+        call: ApplicationCall,
+        json: String,
+        status: HttpStatusCode = HttpStatusCode.OK
+    ) {
+        call.respondText(text = json, contentType = ContentType.Application.Json, status = status)
+    }
+
+    private suspend fun requireAuth(call: ApplicationCall): Boolean {
+        if (!callbacks.validateToken(extractToken(call))) {
+            val msg = "Session expired or invalid token. Please enter the 4-digit PIN again."
+            respondJson(call, """{"error":"unauthorized","message":"$msg"}""", HttpStatusCode.Unauthorized)
             return false
         }
         return true
@@ -675,5 +662,11 @@ class LocalServerManager(
     companion object {
         // 100 GiB safety ceiling so multi-GB video/archive uploads never hit Ktor 3's 50 MiB default cap
         private const val MAX_UPLOAD_BYTES = 100L * 1024L * 1024L * 1024L
+        private const val UI_THROTTLE_MS = 150L
+        private const val BYTES_PER_MB = 1024.0 * 1024.0
+        private val PIN_REGEX = Regex(""""pin"\s*:\s*"(\d{4})"""")
+        private const val STRICT_CSP =
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; " +
+                "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     }
 }

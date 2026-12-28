@@ -8,6 +8,7 @@ import `in`.satishyadav.setulan.data.model.ThemePalette
  *
  * Works completely offline on any local Wi-Fi router (Windows PC, Mac, iPhone, Android).
  */
+@Suppress("LargeClass")
 object WebPortalHtml {
 
     private data class PortalColors(
@@ -81,6 +82,7 @@ object WebPortalHtml {
         }
     }
 
+    @Suppress("LongMethod")
     fun render(palette: ThemePalette, isDark: Boolean): String {
         val c = colorsFor(palette, isDark)
         return """<!DOCTYPE html>

@@ -48,37 +48,42 @@ object SafStreamHelper {
      * Returns null when the header is missing/unsupported, or `-1..-1` sentinel via Result failure on unsatisfiable.
      */
     fun parseByteRange(rangeHeader: String?, totalSize: Long): ByteRange? {
-        if (rangeHeader.isNullOrBlank() || totalSize <= 0L) return null
-        val trimmed = rangeHeader.trim()
-        if (!trimmed.startsWith("bytes=", ignoreCase = true)) return null
-        val spec = trimmed.substringAfter('=').substringBefore(',').trim()
+        val spec = extractRangeSpec(rangeHeader, totalSize) ?: return null
         val dash = spec.indexOf('-')
         if (dash < 0) return null
 
         val startPart = spec.substring(0, dash).trim()
         val endPart = spec.substring(dash + 1).trim()
-
         return when {
-            startPart.isEmpty() && endPart.isNotEmpty() -> {
-                val suffixLength = endPart.toLongOrNull() ?: return null
-                if (suffixLength <= 0L) return null
-                val start = (totalSize - suffixLength).coerceAtLeast(0L)
-                ByteRange(start = start, endInclusive = totalSize - 1L)
-            }
-            startPart.isNotEmpty() -> {
-                val start = startPart.toLongOrNull() ?: return null
-                val end = if (endPart.isEmpty()) {
-                    totalSize - 1L
-                } else {
-                    (endPart.toLongOrNull() ?: return null).coerceAtMost(totalSize - 1L)
-                }
-                if (start < 0L || start >= totalSize || start > end) {
-                    ByteRange(start = -1L, endInclusive = -1L) // Unsatisfiable marker
-                } else {
-                    ByteRange(start = start, endInclusive = end)
-                }
-            }
+            startPart.isEmpty() && endPart.isNotEmpty() -> parseSuffixRange(endPart, totalSize)
+            startPart.isNotEmpty() -> parseExplicitRange(startPart, endPart, totalSize)
             else -> null
+        }
+    }
+
+    private fun extractRangeSpec(rangeHeader: String?, totalSize: Long): String? {
+        val trimmed = rangeHeader?.trim().orEmpty()
+        val invalid = trimmed.isEmpty() || totalSize <= 0L || !trimmed.startsWith("bytes=", ignoreCase = true)
+        return if (invalid) null else trimmed.substringAfter('=').substringBefore(',').trim()
+    }
+
+    private fun parseSuffixRange(endPart: String, totalSize: Long): ByteRange? {
+        val suffixLength = endPart.toLongOrNull()?.takeIf { it > 0L } ?: return null
+        val start = (totalSize - suffixLength).coerceAtLeast(0L)
+        return ByteRange(start = start, endInclusive = totalSize - 1L)
+    }
+
+    private fun parseExplicitRange(startPart: String, endPart: String, totalSize: Long): ByteRange? {
+        val start = startPart.toLongOrNull() ?: return null
+        val end = if (endPart.isEmpty()) {
+            totalSize - 1L
+        } else {
+            (endPart.toLongOrNull() ?: return null).coerceAtMost(totalSize - 1L)
+        }
+        return if (start < 0L || start >= totalSize || start > end) {
+            ByteRange(start = -1L, endInclusive = -1L) // Unsatisfiable marker
+        } else {
+            ByteRange(start = start, endInclusive = end)
         }
     }
 
@@ -162,40 +167,42 @@ object SafStreamHelper {
 
         for (child in children) {
             currentCoroutineContext().ensureActive()
-            val childName = SecurityUtils.sanitizeZipEntryName(child.name ?: continue)
-            val entryPath = "$prefixPath/$childName"
-
+            val rawName = child.name ?: continue
+            val entryPath = "$prefixPath/${SecurityUtils.sanitizeZipEntryName(rawName)}"
             if (child.isDirectory) {
-                writeDirectoryToZip(
-                    context = context,
-                    directory = child,
-                    prefixPath = entryPath,
-                    zipOut = zipOut,
-                    buffer = buffer,
-                    depth = depth + 1,
-                    onChunk = onChunk
-                )
+                writeDirectoryToZip(context, child, entryPath, zipOut, buffer, depth + 1, onChunk)
             } else if (child.isFile) {
-                val inputStream = runCatching {
-                    context.contentResolver.openInputStream(child.uri)
-                }.getOrNull() ?: continue
-
-                inputStream.use { input ->
-                    val entry = ZipEntry(entryPath).apply {
-                        val modified = child.lastModified()
-                        if (modified > 0L) time = modified
-                    }
-                    zipOut.putNextEntry(entry)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        zipOut.write(buffer, 0, read)
-                        onChunk(read)
-                    }
-                    zipOut.closeEntry()
-                }
+                writeFileToZip(context, child, entryPath, zipOut, buffer, onChunk)
             }
+        }
+    }
+
+    private suspend fun writeFileToZip(
+        context: Context,
+        file: DocumentFile,
+        entryPath: String,
+        zipOut: ZipOutputStream,
+        buffer: ByteArray,
+        onChunk: (bytesRead: Int) -> Unit
+    ) {
+        val inputStream = runCatching {
+            context.contentResolver.openInputStream(file.uri)
+        }.getOrNull() ?: return
+
+        inputStream.use { input ->
+            val entry = ZipEntry(entryPath).apply {
+                val modified = file.lastModified()
+                if (modified > 0L) time = modified
+            }
+            zipOut.putNextEntry(entry)
+            var read = input.read(buffer)
+            while (read != -1) {
+                currentCoroutineContext().ensureActive()
+                zipOut.write(buffer, 0, read)
+                onChunk(read)
+                read = input.read(buffer)
+            }
+            zipOut.closeEntry()
         }
     }
 

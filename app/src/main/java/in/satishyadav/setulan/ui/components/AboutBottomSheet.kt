@@ -129,7 +129,8 @@ fun AboutBottomSheet(
                         )
                     }
                     Text(
-                        text = "14+ years experience across DevOps, Cloud Infrastructure, Software/Web Development, and AI/ML (Taboola, MSN, Yashasvi Engineering Consultants).",
+                        text = "14+ years experience across DevOps, Cloud Infrastructure, " +
+                            "Software/Web Development, and AI/ML (Taboola, MSN, Yashasvi Engineering Consultants).",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )

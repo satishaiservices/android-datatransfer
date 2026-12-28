@@ -80,7 +80,8 @@ class PeerPairingClient(private val context: Context) {
                 )
             }
         } catch (e: Exception) {
-            PairResult.Error("Cannot reach ${device.name}. Confirm both devices are on the same Wi-Fi.")
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: "check Wi-Fi connection"
+            PairResult.Error("Cannot reach ${device.name} ($detail). Confirm both devices are on the same Wi-Fi.")
         } finally {
             conn.disconnect()
         }

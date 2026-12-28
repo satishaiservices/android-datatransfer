@@ -131,15 +131,11 @@ object SecurityUtils {
         if (isUnsafePathPayload(raw)) return null
 
         val parts = raw.split('/')
-        val safeSegments = mutableListOf<String>()
-        for (segment in parts) {
-            if (segment.isEmpty() || segment == "." || segment == ".." || segment.contains("..")) {
-                return null
-            }
-            safeSegments += segment
-        }
-        return safeSegments
+        return if (parts.all(::isValidSegment)) parts else null
     }
+
+    private fun isValidSegment(segment: String): Boolean =
+        segment.isNotEmpty() && segment != "." && !segment.contains("..")
 
     /**
      * Safely sanitizes a single zip entry relative path (prevents Zip-Slip attacks).

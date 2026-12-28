@@ -15,7 +15,6 @@ import `in`.satishyadav.setulan.service.LanTransferService
 import `in`.satishyadav.setulan.ui.theme.resolveIsDark
 import `in`.satishyadav.setulan.util.InactivityTracker
 import `in`.satishyadav.setulan.util.PinSessionManager
-import `in`.satishyadav.setulan.util.SecurityUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
